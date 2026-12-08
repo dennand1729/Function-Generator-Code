@@ -1,0 +1,172 @@
+#include <Arduino.h>
+#include <SPI.h>
+
+
+// ---------------- PIN DEFINITIONS ----------------
+
+
+#define FSYNC_PIN 10
+#define MCLK_PIN  23
+
+
+#define TFT_CS    36
+#define TOUCH_CS  8
+
+
+// ---------------- AD9833 SETTINGS ----------------
+
+
+#define MCLK_HZ 12500000.0
+#define OUT_FREQ 1000.0
+
+
+#define WAVE_SINE     0x2000
+#define WAVE_TRIANGLE 0x2002
+#define WAVE_SQUARE   0x2028
+
+
+// ---------------- AD9833 SPI WRITE ----------------
+
+
+void ad9833Write(uint16_t word) {
+
+
+    // Make sure other SPI devices are deselected
+    digitalWrite(TFT_CS, HIGH);
+    digitalWrite(TOUCH_CS, HIGH);
+    digitalWrite(FSYNC_PIN, HIGH);
+
+
+    SPI.beginTransaction(
+        SPISettings(100000, MSBFIRST, SPI_MODE2)
+    );
+
+
+    digitalWrite(FSYNC_PIN, LOW);
+    delayMicroseconds(2);
+
+
+    SPI.transfer16(word);
+
+
+    delayMicroseconds(2);
+    digitalWrite(FSYNC_PIN, HIGH);
+
+
+    SPI.endTransaction();
+}
+
+
+// ---------------- SET WAVEFORM ----------------
+
+
+void setWaveform(float freqHz, uint16_t waveMode) {
+
+
+    uint32_t word =
+        (uint32_t)(freqHz * 268435456.0 / MCLK_HZ);
+
+
+    // Hold AD9833 in reset; enable 28-bit frequency writes
+    ad9833Write(0x2100);
+
+
+    // Program frequency register 0
+    ad9833Write(0x4000 | (word & 0x3FFF));
+    ad9833Write(0x4000 | ((word >> 14) & 0x3FFF));
+
+
+    // Program phase register 0
+    ad9833Write(0xC000);
+
+
+    // Release reset and select requested waveform
+    ad9833Write(waveMode);
+}
+
+
+// ---------------- SETUP ----------------
+
+
+void setup() {
+
+
+    Serial.begin(9600);
+
+
+    pinMode(FSYNC_PIN, OUTPUT);
+    pinMode(TFT_CS, OUTPUT);
+    pinMode(TOUCH_CS, OUTPUT);
+
+
+    digitalWrite(FSYNC_PIN, HIGH);
+    digitalWrite(TFT_CS, HIGH);
+    digitalWrite(TOUCH_CS, HIGH);
+
+
+    SPI.begin();
+
+
+    // Generate 12.5 MHz master clock
+    analogWriteFrequency(MCLK_PIN, 12500000);
+    analogWrite(MCLK_PIN, 128);
+
+
+    delay(100);
+
+
+    // Start with sine wave
+    setWaveform(OUT_FREQ, WAVE_SINE);
+
+
+    Serial.println("AD9833 Serial Waveform Test");
+    Serial.println("Enter s for sine");
+    Serial.println("Enter t for triangle");
+    Serial.println("Enter q for square");
+}
+
+
+// ---------------- MAIN LOOP ----------------
+
+
+void loop() {
+
+
+    if (Serial.available()) {
+
+
+        char command = Serial.read();
+
+
+        if (command == 's' || command == 'S') {
+
+
+            setWaveform(OUT_FREQ, WAVE_SINE);
+            Serial.println("SINE selected");
+
+
+        }
+        else if (command == 't' || command == 'T') {
+
+
+            setWaveform(OUT_FREQ, WAVE_TRIANGLE);
+            Serial.println("TRIANGLE selected");
+
+
+        }
+        else if (command == 'q' || command == 'Q') {
+
+
+            setWaveform(OUT_FREQ, WAVE_SQUARE);
+            Serial.println("SQUARE selected");
+
+
+        }
+    }
+}
+
+
+
+
+
+
