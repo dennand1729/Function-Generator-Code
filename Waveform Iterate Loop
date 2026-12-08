@@ -1,0 +1,77 @@
+#include <Arduino.h>
+#include <SPI.h>
+
+
+// Physical breadboard Teensy 4.1 pins
+const int FSYNC_PIN     = 10;          // Teensy Pin 10 -> AD9833 Pin 8 (FSYNC)
+const int MCLK_PIN      = 23;          // Teensy Pin 23 -> AD9833 Pin 5 (MCLK)
+const double MCLK_HZ    = 12500000.0;  // 12.5 MHz exact on Teensy 4.1
+
+
+// AD9833 Control Register waveform modes (with B28 = 1, RESET = 0)
+const uint16_t WAVE_SINE     = 0x2000; // ~600 mVpp sine wave
+const uint16_t WAVE_TRIANGLE = 0x2002; // ~600 mVpp triangle wave
+const uint16_t WAVE_SQUARE   = 0x2028; // ~3.3 Vpp square wave (OPBITEN=1, DIV2=1)
+
+
+void ad9833Write(uint16_t word) {
+  SPI.beginTransaction(SPISettings(500000, MSBFIRST, SPI_MODE2));
+  digitalWrite(FSYNC_PIN, LOW);
+  delayMicroseconds(5);
+  SPI.transfer16(word);
+  delayMicroseconds(5);
+  digitalWrite(FSYNC_PIN, HIGH);
+  SPI.endTransaction();
+  delayMicroseconds(10);
+}
+
+
+void setWaveform(double freqHz, uint16_t waveMode) {
+  uint32_t word = (uint32_t)(freqHz * 268435456.0 / MCLK_HZ); // 2^28
+  ad9833Write(0x2100);                            // B28 = 1, RESET = 1
+  ad9833Write(0x4000 | (word & 0x3FFF));          // FREQ0 LSB
+  ad9833Write(0x4000 | ((word >> 14) & 0x3FFF));  // FREQ0 MSB
+  ad9833Write(0xC000);                            // PHASE0 = 0
+  ad9833Write(waveMode);                          // Exit RESET with selected waveform
+}
+
+
+void setup() {
+  Serial.begin(115200);
+
+
+  // 1. Keep FSYNC idle HIGH
+  pinMode(FSYNC_PIN, OUTPUT);
+  digitalWrite(FSYNC_PIN, HIGH);
+
+
+  // 2. Start 12.5 MHz MCLK on Teensy Pin 23
+  pinMode(MCLK_PIN, OUTPUT);
+  analogWriteFrequency(MCLK_PIN, MCLK_HZ);
+  analogWrite(MCLK_PIN, 128);                     // 50% duty cycle
+  delay(50);
+
+
+  // 3. Initialize SPI (MOSI=11, SCK=13) and start with 1 kHz Sine Wave
+  SPI.begin();
+  delay(10);
+  setWaveform(1000.0, WAVE_SINE);
+}
+
+
+void loop() {
+  // Cycle all 3 waveforms every 3 seconds so you can verify them on your scope
+  setWaveform(1000.0, WAVE_SINE);
+  Serial.println("Mode: SINE (1 kHz)");
+  delay(3000);
+
+
+  setWaveform(1000.0, WAVE_TRIANGLE);
+  Serial.println("Mode: TRIANGLE (1 kHz)");
+  delay(3000);
+
+
+  setWaveform(1000.0, WAVE_SQUARE);
+  Serial.println("Mode: SQUARE (1 kHz)");
+  delay(3000);
+}
