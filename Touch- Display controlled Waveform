@@ -1,0 +1,406 @@
+#include <Arduino.h>
+#include <SPI.h>
+#include <ILI9488_t3.h>
+#include <XPT2046_Touchscreen.h>
+
+
+// ---------------- PIN DEFINITIONS ----------------
+
+
+#define FSYNC_PIN 10
+#define MCLK_PIN  23
+
+
+#define TFT_CS    36
+#define TFT_DC    38
+#define TFT_RST   37
+#define TOUCH_CS  8
+
+
+// ---------------- AD9833 SETTINGS ----------------
+
+
+#define MCLK_HZ 12500000.0
+#define OUT_FREQ 1000.0
+
+
+#define WAVE_SINE     0x2000
+#define WAVE_TRIANGLE 0x2002
+#define WAVE_SQUARE   0x2028
+
+
+// ---------------- TOUCH CALIBRATION ----------------
+
+
+#define TS_MINX 300
+#define TS_MAXX 3800
+#define TS_MINY 300
+#define TS_MAXY 3800
+
+
+#define SWAP_XY false
+#define FLIP_X  true
+#define FLIP_Y  false
+
+
+// ---------------- DISPLAY OBJECTS ----------------
+
+
+ILI9488_t3 tft(TFT_CS, TFT_DC, TFT_RST);
+XPT2046_Touchscreen ts(TOUCH_CS);
+
+
+// ---------------- BUTTON DEFINITIONS ----------------
+
+
+struct Button {
+    int x;
+    int y;
+    int w;
+    int h;
+    const char* label;
+    uint16_t wave;
+};
+
+
+Button buttons[] = {
+    {10, 100, 140, 120, "SINE",     WAVE_SQUARE},
+    {170, 100, 140, 120, "TRIANGLE", WAVE_TRIANGLE},
+    {330, 100, 140, 120, "SQUARE",   WAVE_SINE}
+};
+
+
+const int BUTTON_COUNT = 3;
+
+
+int selectedButton = -1;
+
+
+bool touchWasDown = false;
+unsigned long lastTouchTime = 0;
+
+
+// ---------------- AD9833 SPI WRITE ----------------
+
+
+void ad9833Write(uint16_t word) {
+
+
+    digitalWrite(TFT_CS, HIGH);
+    digitalWrite(TOUCH_CS, HIGH);
+    digitalWrite(FSYNC_PIN, HIGH);
+
+
+    SPI.beginTransaction(
+        SPISettings(100000, MSBFIRST, SPI_MODE2)
+    );
+
+
+    digitalWrite(FSYNC_PIN, LOW);
+    delayMicroseconds(2);
+
+
+    SPI.transfer16(word);
+
+
+    delayMicroseconds(2);
+    digitalWrite(FSYNC_PIN, HIGH);
+
+
+    SPI.endTransaction();
+}
+
+
+// ---------------- SET WAVEFORM ----------------
+
+
+void setWaveform(float freqHz, uint16_t waveMode) {
+
+
+    uint32_t word =
+        (uint32_t)(freqHz * 268435456.0 / MCLK_HZ);
+
+
+    ad9833Write(0x2100);
+
+
+    ad9833Write(0x4000 | (word & 0x3FFF));
+    ad9833Write(0x4000 | ((word >> 14) & 0x3FFF));
+
+
+    ad9833Write(0xC000);
+
+
+    ad9833Write(waveMode);
+}
+
+
+// ---------------- DRAW BUTTON ----------------
+
+
+void drawButton(int index) {
+
+
+    Button &b = buttons[index];
+
+
+    const uint16_t gray = 0x8410;
+
+
+    tft.fillRoundRect(
+        b.x, b.y, b.w, b.h, 12, gray
+    );
+
+
+    tft.drawRoundRect(
+        b.x, b.y, b.w, b.h, 12, ILI9488_WHITE
+    );
+
+
+    tft.setTextColor(ILI9488_WHITE);
+    tft.setTextSize(2);
+
+
+    int textWidth = strlen(b.label) * 12;
+    int textX = b.x + (b.w - textWidth) / 2;
+    int textY = b.y + (b.h - 16) / 2;
+
+
+    tft.setCursor(textX, textY);
+    tft.print(b.label);
+}
+
+
+// ---------------- DRAW STATUS ----------------
+
+
+void drawStatus() {
+
+
+    tft.fillRect(0, 245, 480, 65, ILI9488_BLACK);
+
+
+    tft.setTextColor(ILI9488_WHITE);
+    tft.setTextSize(2);
+    tft.setCursor(15, 260);
+
+
+    tft.print("Output: ");
+
+
+    if (selectedButton >= 0) {
+        tft.print(buttons[selectedButton].label);
+    }
+}
+
+
+// ---------------- DRAW SCREEN ----------------
+
+
+void drawScreen() {
+
+
+    tft.fillScreen(ILI9488_BLACK);
+
+
+    tft.setTextColor(ILI9488_WHITE);
+    tft.setTextSize(3);
+    tft.setCursor(105, 25);
+    tft.print("FUNCTION GENERATOR");
+
+
+    tft.setTextSize(2);
+    tft.setCursor(160, 65);
+    tft.print("Select waveform");
+
+
+    for (int i = 0; i < BUTTON_COUNT; i++) {
+        drawButton(i);
+    }
+
+
+    drawStatus();
+}
+
+
+// ---------------- READ TOUCH ----------------
+
+
+bool readTouch(int &x, int &y) {
+
+
+    digitalWrite(TFT_CS, HIGH);
+    digitalWrite(FSYNC_PIN, HIGH);
+
+
+    if (!ts.touched()) {
+        digitalWrite(TOUCH_CS, HIGH);
+        return false;
+    }
+
+
+    TS_Point p = ts.getPoint();
+
+
+    digitalWrite(TOUCH_CS, HIGH);
+
+
+    int rawX = p.x;
+    int rawY = p.y;
+
+
+    if (SWAP_XY) {
+        int temp = rawX;
+        rawX = rawY;
+        rawY = temp;
+    }
+
+
+    x = map(rawX, TS_MINX, TS_MAXX, 0, tft.width() - 1);
+    y = map(rawY, TS_MINY, TS_MAXY, 0, tft.height() - 1);
+
+
+    if (FLIP_X) {
+        x = tft.width() - 1 - x;
+    }
+
+
+    if (FLIP_Y) {
+        y = tft.height() - 1 - y;
+    }
+
+
+    x = constrain(x, 0, tft.width() - 1);
+    y = constrain(y, 0, tft.height() - 1);
+
+
+    return true;
+}
+
+
+// ---------------- CHECK BUTTON PRESSES ----------------
+
+
+void checkButtons(int x, int y) {
+
+
+    for (int i = 0; i < BUTTON_COUNT; i++) {
+
+
+        Button &b = buttons[i];
+
+
+        if (x >= b.x && x <= b.x + b.w &&
+            y >= b.y && y <= b.y + b.h) {
+
+
+            setWaveform(OUT_FREQ, b.wave);
+
+
+            selectedButton = i;
+
+
+            for (int j = 0; j < BUTTON_COUNT; j++) {
+                drawButton(j);
+            }
+
+
+            drawStatus();
+
+
+            Serial.print("Selected: ");
+            Serial.println(b.label);
+
+
+            return;
+        }
+    }
+}
+
+
+// ---------------- SETUP ----------------
+
+
+void setup() {
+
+
+    Serial.begin(9600);
+
+
+    pinMode(FSYNC_PIN, OUTPUT);
+    pinMode(TFT_CS, OUTPUT);
+    pinMode(TOUCH_CS, OUTPUT);
+
+
+    digitalWrite(FSYNC_PIN, HIGH);
+    digitalWrite(TFT_CS, HIGH);
+    digitalWrite(TOUCH_CS, HIGH);
+
+
+    SPI.begin();
+
+
+    tft.begin();
+    tft.setRotation(3);
+
+
+    ts.begin();
+
+
+    analogWriteFrequency(MCLK_PIN, 12500000);
+    analogWrite(MCLK_PIN, 128);
+
+
+    delay(100);
+
+
+    selectedButton = 0;
+
+
+    // SINE button currently maps to WAVE_SQUARE
+    setWaveform(OUT_FREQ, buttons[0].wave);
+
+
+    drawScreen();
+
+
+    Serial.println("Touchscreen Function Generator Ready");
+}
+
+
+// ---------------- MAIN LOOP ----------------
+
+
+void loop() {
+
+
+    int x, y;
+
+
+    bool touchDown = readTouch(x, y);
+
+
+    if (touchDown && !touchWasDown) {
+
+
+        if (millis() - lastTouchTime > 250) {
+
+
+            Serial.print("Touch: ");
+            Serial.print(x);
+            Serial.print(", ");
+            Serial.println(y);
+
+
+            checkButtons(x, y);
+
+
+            lastTouchTime = millis();
+        }
+    }
+
+
+    touchWasDown = touchDown;
+}
+
+
